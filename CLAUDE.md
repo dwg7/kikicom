@@ -354,7 +354,7 @@ ssh m329.local 'bash -s uninstall' < scripts/install-adsb-service.sh
   (11/17・18・27)。所有者による除外(軍・自衛隊)を足す。公開方針(§1、自衛隊機は除外)とぶつかるので優先
 - `coverage-record.sh` は ssh の失敗だけを NA として残し、adsb.lol の API 失敗(SSL のタイムアウト等)は行ごと
   消える。11/17 は昼間の約 5 時間分が記録上「無」。API 失敗も NA で残す(必要なら再試行)
-- 異常を知らせる仕組みがない(例:受信率が半日続けて 10% 未満なら通知)
+- ~~異常を知らせる仕組みがない~~ → 2026-12-14 に導入(受信率が 2 時間 10% 未満などで通知。`documents/baseline-index.md`)
 
 ### 一般航空(GA)の識別:災害応用のための分類精度
 
@@ -518,7 +518,7 @@ Homebrewの(フレームワーク版)python3から起動したsshはRPiに "No r
 定期ジョブは bash のスクリプトを入口にし、Python にはファイルで渡すこと
 (例:`scripts/coverage-record.sh` → `coverage-check.py --ours-file`)。
 LaunchAgent の登録は共通の `scripts/install-launch-agent.sh` に集約し、
-`install-{sync,review,coverage}-timer.sh` はその薄い呼び出し。
+`install-{sync,review,coverage,baseline}-timer.sh` はその薄い呼び出し。
 
 ### 継続受信とデータの置き場所(2026-09-21 17:50〜稼働)
 
@@ -578,7 +578,8 @@ LaunchAgent の登録は共通の `scripts/install-launch-agent.sh` に集約し
 - [x] 平常時の基準線の指標設計の第 1 版(2026-12-14、`scripts/baseline-index.py`、`documents/baseline-index.md`)。
   主の指標は adsb.lol の時間帯別の機数(内部利用のみ)。自前のログだけでは 3 割ほどの落ち込みは捉えられない。
   しきい値は雪の日 1 日で決めた暫定値
-- [ ] 基準線の指標を毎日自動で走らせ、旗(空の異常・受信の異常)を知らせる
+- [x] 基準線の指標を毎時自動で走らせ、旗(空の異常・受信の異常)を macOS の通知で知らせる
+  (2026-12-14、`scripts/install-baseline-timer.sh`。コピーを実行するので、スクリプトを直したら再 install)
 - [ ] GeoParquetアーカイブ(slate、非公開)とGeoJSON変換(公開候補)
 - [ ] 公的機・自衛隊機の区分と公開粒度の方針(ADRとして。人のレビュー必須)
 - [ ] 上記方針に基づくフィルタリングロジック(**公開経路を作る前に必須**)

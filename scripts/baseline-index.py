@@ -17,8 +17,12 @@ Only counts are written; no positions and no aircraft identities.
     python3 scripts/baseline-index.py                 # update, report last 7 days
     python3 scripts/baseline-index.py --report 2026-12-03
     python3 scripts/baseline-index.py --backtest      # every flag since the start
+    python3 scripts/baseline-index.py --alert         # hourly job: macOS notification on news
+
+The hourly LaunchAgent runs a COPY of this file (scripts/install-baseline-timer.sh);
+re-run the installer after editing.
 """
-import argparse, collections, csv, datetime, glob, json, math, os, re, statistics, subprocess
+import argparse, collections, csv, datetime, glob, json, math, os, re, statistics, subprocess, sys
 
 HOME = os.path.expanduser("~")
 LOG_DIR = os.path.join(HOME, "kikicom-data", "adsb-log")
@@ -58,6 +62,11 @@ RX_ALARM = 0.10                  # share of public aircraft we hear; below this 
 # Own reception is only comparable within one antenna set-up (documents/antenna-placements.tsv)
 OWN_REGIMES = [("2026-09-23", "2026-11-05"), ("2026-11-12", "2999-12-31")]
 PUBLIC_FROM = "2026-09-23"
+GRACE = datetime.timedelta(minutes=30)   # judge a window only after the log mirror caught up
+# --alert: conditions checked on the latest data, not on whole windows
+RX_HOURS, RX_MIN_PUBLIC = 2, 40  # receiver fault: share below RX_ALARM over this long
+STALE_COVERAGE_H = 3             # no coverage sample for this long
+STALE_LOG_H = 1.5                # no new log record for this long (10-22 JST only)
 
 
 def km(lat, lon):
@@ -126,6 +135,7 @@ def load_logs():
         st = os.stat(f)
         stamp = [CACHE_VERSION, os.path.basename(f), st.st_size, int(st.st_mtime)]
         c = os.path.join(cache_dir, day + ".json")
+        tmp = f"{c}.{os.getpid()}.tmp"    # a manual run may overlap the hourly one
         data = None
         try:
             with open(c) as fh:
@@ -137,9 +147,9 @@ def load_logs():
         if data is None:
             data = aggregate_log(f)
             data["stamp"] = stamp
-            with open(c + ".tmp", "w") as fh:
+            with open(tmp, "w") as fh:
                 json.dump(data, fh)
-            os.replace(c + ".tmp", c)
+            os.replace(tmp, c)
         bins.update(data["bins"])
         rwy.update(tuple(x) for x in data["rwy"])
         for k, t in data["seen"].items():
@@ -188,7 +198,7 @@ def own_metrics(bins, passes, rwy, seen):
             runway[k] = "01" if share >= 0.7 else "19" if share <= 0.3 else "mix"
     first = datetime.datetime.fromtimestamp(min(bins) * 300, JST).date()
     last = datetime.datetime.fromtimestamp(max(bins) * 300, JST).date()
-    now = datetime.datetime.now(JST)
+    now = datetime.datetime.now(JST) - GRACE
     d = first
     while d <= last:
         day = d.isoformat()
@@ -211,7 +221,7 @@ def own_metrics(bins, passes, rwy, seen):
 
 
 def public_metrics(out):
-    now = datetime.datetime.now(JST)
+    now = datetime.datetime.now(JST) - GRACE
     for f in sorted(glob.glob(os.path.join(COV_DIR, "20??-??-??.tsv"))):
         day = os.path.basename(f)[:10]
         if day < PUBLIC_FROM:
@@ -291,6 +301,71 @@ def score(values, runway, day, window, metric):
     return v, med, z, flag
 
 
+def live_conditions(bins, now):
+    """Faults visible right now -> {key: message}."""
+    out, samples = {}, []
+    try:
+        with open(os.path.join(COV_DIR, "summary.tsv")) as fh:
+            for r in csv.DictReader(fh, delimiter="\t"):
+                t = datetime.datetime.fromisoformat(r["time"]).replace(tzinfo=JST)
+                if now - t <= datetime.timedelta(hours=RX_HOURS, minutes=5):
+                    samples.append((t, r["public"], r["ours"]))
+                last = t
+    except (OSError, NameError):
+        return {"stale": "受信率の観測の記録がありません"}
+    if now - last > datetime.timedelta(hours=STALE_COVERAGE_H):
+        out["stale"] = f"受信率の観測が {last:%m/%d %H:%M} から止まっています"
+    recent = [s for s in samples if now - s[0] <= datetime.timedelta(minutes=65)]
+    if len(recent) >= 3 and all(s[2] == "NA" for s in recent):
+        out["unreachable"] = "受信機(RPi)から 1 時間以上データを取れません"
+    good = [(int(p), int(o)) for _, p, o in samples if o != "NA"]
+    public, ours = sum(p for p, _ in good), sum(o for _, o in good)
+    if len(good) >= 3 * RX_HOURS and public >= RX_MIN_PUBLIC and ours / public < RX_ALARM:
+        out["rx"] = f"受信の異常:直近 {RX_HOURS} 時間の受信率が {ours / public:.0%}(アンテナと受信機を確認)"
+    if 10 <= now.hour < 22 and bins:
+        newest = datetime.datetime.fromtimestamp((max(bins) + 1) * 300, JST)
+        if now - newest > datetime.timedelta(hours=STALE_LOG_H):
+            out["log"] = f"位置ログが {newest:%H:%M} から増えていません(logger か同期を確認)"
+    return out
+
+
+def notify(message):
+    subprocess.run(["osascript", "-e", "on run argv",
+                    "-e", 'display notification (item 1 of argv) with title "kikicom"',
+                    "-e", "end run", message], check=False)
+
+
+def alert(scored, bins):
+    """Notify once per new window flag (public side only; own_* is too noisy) and per fault."""
+    now = datetime.datetime.now(JST)
+    state_path = os.path.join(OUT_DIR, "alerts-state.json")
+    try:
+        with open(state_path) as fh:
+            state = json.load(fh)
+    except (OSError, ValueError):
+        state = {"flags": [], "active": []}
+    recent = {(now - datetime.timedelta(i)).date().isoformat() for i in (0, 1)}
+    news, words = [], {"LOW": "警戒・減", "HIGH": "警戒・増", "low?": "注意・減", "high?": "注意・増"}
+    for (day, w, m), (v, med, z, flag) in sorted(scored.items()):
+        key = f"{day} {w} {m} {flag}"
+        if flag and day in recent and m.startswith("public_") and key not in state["flags"]:
+            state["flags"].append(key)
+            news.append(f"{day[5:]} {w}時 {m} {words[flag]}: {v:g}機(平常 {med:g}、z{z:+.1f})")
+    active = live_conditions(bins, now)
+    news += [msg for k, msg in active.items() if k not in state["active"]]
+    cleared = [k for k in state["active"] if k not in active]
+    state = {"flags": state["flags"][-300:], "active": sorted(active)}
+
+    with open(os.path.join(OUT_DIR, "alerts.log"), "a") as fh:
+        for line in news + [f"回復: {k}" for k in cleared]:
+            fh.write(f"{now:%Y-%m-%d %H:%M}\t{line}\n")
+    if news:
+        notify(news[0] if len(news) == 1 else f"{news[0]} ほか {len(news) - 1} 件(alerts.log)")
+    with open(state_path, "w") as fh:
+        json.dump(state, fh)
+    print(f"{now:%Y-%m-%d %H:%M} 新しい旗・異常 {len(news)} 件、継続中の異常 {state['active']}")
+
+
 METRICS = ("own_any", "own_all", "own_arr", "own_dep", "public_all", "public_low", "public_high")
 
 
@@ -298,9 +373,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--report", action="append", help="JST day to print (repeatable)")
     ap.add_argument("--backtest", action="store_true", help="print every flag since the start")
+    ap.add_argument("--alert", action="store_true", help="notify about new flags and faults")
     a = ap.parse_args()
 
-    values, runway = own_metrics(*load_logs())
+    logs = load_logs()
+    values, runway = own_metrics(*logs)
     public_metrics(values)
     days = sorted({d for d, _ in values})
 
@@ -327,6 +404,10 @@ def main():
                 if rx is not None:
                     flag = "RX" if rx < RX_ALARM else ""
                     fh.write(f"{day}\t{w}\t\trx_rate\t{rx}\t\t\t{flag}\n")
+
+    if a.alert:
+        alert(scored, logs[0])
+        return
 
     if a.backtest:
         judged = collections.Counter(m for (_, _, m) in scored)
@@ -370,4 +451,9 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        if "--alert" in sys.argv:   # otherwise a broken job would be silent
+            notify("基準線の指標の計算に失敗しました(~/Library/Logs/kikicom/baseline-index.log)")
+        raise
