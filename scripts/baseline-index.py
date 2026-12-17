@@ -39,7 +39,9 @@ AIRLINE = re.compile(r"^[A-Z]{3}\d")   # airline callsigns only
 # before ~07:30 there is usually no traffic at all, so windows start at 08
 WINDOWS = {"08-10": (8, 10), "10-14": (10, 14), "14-17": (14, 17),
            "17-20": (17, 20), "20-23": (20, 23), "08-23": (8, 23)}
-MAX_OWN_GAP = 12                 # longer run of empty 5-min bins = receiver outage (> 60 min)
+MAX_OWN_GAP = 12                 # longer run of empty 5-min bins = receiver outage (> 60 min) ...
+OUTAGE_CHECK_UNTIL = 20          # ... judged only before this hour: later, 1-2 h without a
+                                 # single airline flight happens on quiet nights (12/15, 12/16)
 MIN_PUBLIC_COVERAGE = 0.8        # share of 15-min snapshots present
 
 BASE_DAYS = {"own": 60, "public": 35}   # look back this far
@@ -208,6 +210,7 @@ def own_metrics(bins, passes, rwy, seen):
             if t1 > now:
                 continue
             b0, b1 = int(t0.timestamp() // 300), int(t1.timestamp() // 300)
+            b1 = min(b1, int(t0.replace(hour=OUTAGE_CHECK_UNTIL).timestamp() // 300)) if h0 < OUTAGE_CHECK_UNTIL else b0
             gap = longest = 0
             for b in range(b0, b1):
                 gap = 0 if b in bins else gap + 1
