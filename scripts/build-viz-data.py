@@ -483,8 +483,9 @@ def build_coverage(now, days=7):
                 if t < now - 48 * 3600:
                     continue
                 # ssh 失敗(NA)と、分母が0(周りに機体がいない)は「率なし」として扱う
-                na = c[3] == "NA" or c[2] == "0"
-                series.append({"t": int(t), "radius": int(c[1]), "public": int(c[2]),
+                # public が NA は adsb.lol の取得失敗の行(機数 0 として扱う)
+                na = c[3] == "NA" or c[2] in ("0", "NA")
+                series.append({"t": int(t), "radius": int(c[1]), "public": 0 if c[2] == "NA" else int(c[2]),
                                "missing": c[3] == "NA",
                                "ours": None if na else int(c[3]),
                                "rate": None if na else float(c[4]),

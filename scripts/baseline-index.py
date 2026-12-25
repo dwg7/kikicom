@@ -319,9 +319,9 @@ def live_conditions(bins, now):
     if now - last > datetime.timedelta(hours=STALE_COVERAGE_H):
         out["stale"] = f"受信率の観測が {last:%m/%d %H:%M} から止まっています"
     recent = [s for s in samples if now - s[0] <= datetime.timedelta(minutes=65)]
-    if len(recent) >= 3 and all(s[2] == "NA" for s in recent):
+    if len(recent) >= 3 and all(s[1] != "NA" and s[2] == "NA" for s in recent):  # public が NA = adsb.lol 側の失敗
         out["unreachable"] = "受信機(RPi)から 1 時間以上データを取れません"
-    good = [(int(p), int(o)) for _, p, o in samples if o != "NA"]
+    good = [(int(p), int(o)) for _, p, o in samples if p != "NA" and o != "NA"]
     public, ours = sum(p for p, _ in good), sum(o for _, o in good)
     if len(good) >= 3 * RX_HOURS and public >= RX_MIN_PUBLIC and ours / public < RX_ALARM:
         out["rx"] = f"受信の異常:直近 {RX_HOURS} 時間の受信率が {ours / public:.0%}(アンテナと受信機を確認)"
