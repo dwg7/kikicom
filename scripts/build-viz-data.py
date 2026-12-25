@@ -110,7 +110,8 @@ class Registry:
         db = self.get(hexcode, fetch) or {}
         owner = (db.get("registered_owner") or "")
         w = self.watch
-        watched = bool(db) and (db.get("icao_type") in w.get("icao_types", [])
+        military = any(k.lower() in owner.lower() for k in w.get("exclude_owner_keywords", []))
+        watched = bool(db) and not military and (db.get("icao_type") in w.get("icao_types", [])
                                 or db.get("registration") in w.get("registrations", [])
                                 or any(k.lower() in owner.lower() for k in w.get("owner_keywords", [])))
         return {"reg": db.get("registration"), "type": db.get("icao_type"), "owner": owner or None,
