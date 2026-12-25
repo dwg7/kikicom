@@ -85,7 +85,20 @@ def main():
 
     url = f"https://api.adsb.lol/v2/point/{LAT}/{LON}/{args.radius}"
     req = urllib.request.Request(url, headers={"User-Agent": "kikicom coverage-check"})
-    public = json.load(urllib.request.urlopen(req, timeout=20)).get("ac", [])
+    public = None
+    for attempt in (1, 2):
+        try:
+            public = json.load(urllib.request.urlopen(req, timeout=20)).get("ac", [])
+            break
+        except (OSError, ValueError) as e:  # SSL/タイムアウト/JSON 不正(URLError・socket.timeout は OSError)
+            print(f"adsb.lol attempt {attempt} failed: {e}", file=sys.stderr)
+            if attempt == 1:
+                time.sleep(5)
+    if public is None:
+        # adsb.lol の失敗も、行ごと消さずに欠測として残す(public 列も NA)。
+        if args.record:
+            record_missing(args.radius, "NA")
+        raise SystemExit("could not read adsb.lol")
 
     if args.ours_file:
         try:
