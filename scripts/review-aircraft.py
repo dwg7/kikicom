@@ -54,6 +54,8 @@ def watched(db, watch):
     if not db:
         return False
     owner_name = (db.get("registered_owner") or "").lower()
+    if any(k.lower() in owner_name for k in watch.get("exclude_owner_keywords", [])):
+        return False  # 自衛隊・各国軍は注目機(航空測量)にしない
     return (db.get("icao_type") in watch.get("icao_types", [])
             or db.get("registration") in watch.get("registrations", [])
             or any(k.lower() in owner_name for k in watch.get("owner_keywords", [])))
